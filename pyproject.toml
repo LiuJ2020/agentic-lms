@@ -16,6 +16,11 @@ dependencies = [
     "cairocffi==1.5.1",
     "razorpay~=1.4.1",
     "fuzzywuzzy~=0.18.0",
+    # AI/LLM dependencies
+    "openai~=1.0",
+    "langchain~=0.1.0",
+    "langgraph~=0.0.20",
+    "langchain-openai~=0.0.5",
 ]
 
 [build-system]

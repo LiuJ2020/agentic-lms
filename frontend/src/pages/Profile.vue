@@ -157,10 +157,14 @@ const coverImage = createResource({
 
 const setActiveTab = () => {
 	let fragments = route.path.split('/')
-	let sections = ['certificates', 'roles', 'slots', 'schedule']
+	let sections = ['certificates', 'roles', 'slots', 'schedule', 'ai-assistant']
 	sections.forEach((section) => {
 		if (fragments.includes(section)) {
-			activeTab.value = convertToTitleCase(section)
+			if (section === 'ai-assistant') {
+				activeTab.value = 'AI Assistant'
+			} else {
+				activeTab.value = convertToTitleCase(section)
+			}
 		}
 	})
 	if (!activeTab.value) activeTab.value = 'About'
@@ -174,6 +178,7 @@ watchEffect(() => {
 			Roles: { name: 'ProfileRoles' },
 			Slots: { name: 'ProfileEvaluator' },
 			Schedule: { name: 'ProfileEvaluationSchedule' },
+			'AI Assistant': { name: 'ProfileAIAssistant' },
 		}[activeTab.value]
 		router.push(route)
 	}
@@ -203,6 +208,11 @@ const getTabButtons = () => {
 	) {
 		buttons.push({ label: 'Slots' })
 		buttons.push({ label: 'Schedule' })
+	}
+
+	// Add AI Assistant tab for session user only
+	if (isSessionUser()) {
+		buttons.push({ label: 'AI Assistant' })
 	}
 
 	return buttons

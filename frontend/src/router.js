@@ -99,6 +99,11 @@ const routes = [
 				component: () =>
 					import('@/pages/ProfileEvaluationSchedule.vue'),
 			},
+			{
+				name: 'ProfileAIAssistant',
+				path: 'ai-assistant',
+				component: () => import('@/pages/ProfileAIAssistant.vue'),
+			},
 		],
 	},
 	{

@@ -1672,3 +1672,281 @@ def get_pwa_manifest():
 	}
 
 	return Response(json.dumps(manifest), status=200, content_type="application/manifest+json")
+
+
+# ========================================
+# AI Chat API Methods
+# ========================================
+
+
+@frappe.whitelist()
+def create_chat_session(title=None):
+	"""Create a new chat session for the current user.
+
+	Args:
+	        title: Optional title for the session
+
+	Returns:
+	        Session document as dict
+	"""
+	session = frappe.get_doc(
+		{
+			"doctype": "LMS Chat Session",
+			"user": frappe.session.user,
+			"title": title or "New Chat",
+		}
+	)
+	session.insert()
+	frappe.db.commit()
+
+	return session.as_dict()
+
+
+@frappe.whitelist()
+def get_chat_sessions(limit=20):
+	"""Get chat sessions for the current user.
+
+	Args:
+	        limit: Maximum number of sessions to return
+
+	Returns:
+	        List of session documents
+	"""
+	sessions = frappe.get_all(
+		"LMS Chat Session",
+		filters={"user": frappe.session.user},
+		fields=["name", "title", "created_at", "modified_at"],
+		order_by="modified_at desc",
+		limit=limit,
+	)
+
+	return sessions
+
+
+@frappe.whitelist()
+def get_chat_messages(session_id, limit=50):
+	"""Get messages for a chat session.
+
+	Args:
+	        session_id: Name of the chat session
+	        limit: Maximum number of messages to return
+
+	Returns:
+	        List of message documents
+	"""
+	# Verify user has access to this session
+	session = frappe.get_doc("LMS Chat Session", session_id)
+	if session.user != frappe.session.user and not frappe.has_permission("LMS Chat Session", "read", session_id):
+		frappe.throw("You don't have permission to access this chat session")
+
+	messages = frappe.get_all(
+		"LMS Chat Message",
+		filters={"session": session_id},
+		fields=["name", "role", "content", "timestamp", "metadata"],
+		order_by="timestamp asc",
+		limit=limit,
+	)
+
+	return messages
+
+
+@frappe.whitelist()
+def send_chat_message(session_id, message, context_limit=10, use_langgraph=True):
+	"""Send a message and get AI response.
+
+	Args:
+	        session_id: Name of the chat session
+	        message: User's message text
+	        context_limit: Number of previous messages to include as context
+	        use_langgraph: Whether to use LangGraph workflow (default: True)
+
+	Returns:
+	        Dict with user message and assistant response
+	"""
+	import logging
+
+	logger = logging.getLogger(__name__)
+
+	# Convert string 'true'/'false' to boolean
+	if isinstance(use_langgraph, str):
+		use_langgraph = use_langgraph.lower() in ("true", "1", "yes")
+
+	# Verify user has access to this session
+	session = frappe.get_doc("LMS Chat Session", session_id)
+	if session.user != frappe.session.user and not frappe.has_permission("LMS Chat Session", "write", session_id):
+		frappe.throw("You don't have permission to access this chat session")
+
+	# Save user message
+	user_msg = frappe.get_doc(
+		{
+			"doctype": "LMS Chat Message",
+			"session": session_id,
+			"role": "user",
+			"content": message,
+		}
+	)
+	user_msg.insert()
+
+	# Update session title from first message if still default
+	if session.title == "New Chat" and message:
+		# Use first 50 chars of message as title
+		session.title = message[:50] + ("..." if len(message) > 50 else "")
+		session.save()
+
+	# Get conversation history
+	recent_messages = frappe.get_all(
+		"LMS Chat Message",
+		filters={"session": session_id},
+		fields=["role", "content"],
+		order_by="timestamp desc",
+		limit=context_limit,
+	)
+	recent_messages.reverse()  # Oldest first
+
+	# Get AI response based on selected implementation
+	if use_langgraph:
+		# Use LangGraph workflow
+		logger.info(f"API: Using LangGraph workflow for user {frappe.session.user}")
+
+		try:
+			from lms.lms.agents.langgraph_agent import LangGraphChatAgent
+
+			agent = LangGraphChatAgent()
+
+			# Prepare conversation history for LangGraph
+			conversation_history = [{"role": msg.role, "content": msg.content} for msg in recent_messages[:-1]]
+
+			response_text = agent.process_message(frappe.session.user, message, conversation_history)
+			logger.info("API: LangGraph workflow completed successfully")
+		except Exception as e:
+			logger.error(f"LangGraph error: {str(e)}")
+			frappe.log_error(f"LangGraph error: {str(e)}", "Send Chat Message Error")
+			response_text = "I apologize, but I'm having trouble responding right now. Please try again later."
+	else:
+		# Use simple agent registry approach
+		logger.info(f"API: Using simple ChatAgent for user {frappe.session.user}")
+
+		from lms.lms.agents.chat_agent import ChatAgent, CourseContentAgent
+
+		# Build context
+		context = {
+			"session_id": session_id,
+			"conversation_history": recent_messages[:-1],  # Exclude current message
+		}
+
+		# Get AI response with course context
+		agent = ChatAgent()
+
+		# Register CourseContentAgent to provide course context
+		course_agent = CourseContentAgent()
+		agent.register_agent(course_agent)
+
+		logger.info(f"API: Registered CourseContentAgent for user {frappe.session.user}")
+
+		try:
+			response_text = agent.process(message, context)
+		except Exception as e:
+			logger.error(f"Chat agent error: {str(e)}")
+			frappe.log_error(f"Chat agent error: {str(e)}", "Send Chat Message Error")
+			response_text = "I apologize, but I'm having trouble responding right now. Please try again later."
+
+	# Save assistant message
+	assistant_msg = frappe.get_doc(
+		{
+			"doctype": "LMS Chat Message",
+			"session": session_id,
+			"role": "assistant",
+			"content": response_text,
+		}
+	)
+	assistant_msg.insert()
+
+	frappe.db.commit()
+
+	return {
+		"user_message": user_msg.as_dict(),
+		"assistant_message": assistant_msg.as_dict(),
+	}
+
+
+@frappe.whitelist()
+def delete_chat_session(session_id):
+	"""Delete a chat session and all its messages.
+
+	Args:
+	        session_id: Name of the chat session
+
+	Returns:
+	        Success message
+	"""
+	# Verify user has access to this session
+	session = frappe.get_doc("LMS Chat Session", session_id)
+	if session.user != frappe.session.user and not frappe.has_permission("LMS Chat Session", "delete", session_id):
+		frappe.throw("You don't have permission to delete this chat session")
+
+	# Delete all messages in the session
+	messages = frappe.get_all("LMS Chat Message", filters={"session": session_id}, pluck="name")
+	for msg in messages:
+		frappe.delete_doc("LMS Chat Message", msg)
+
+	# Delete the session
+	frappe.delete_doc("LMS Chat Session", session_id)
+	frappe.db.commit()
+
+	return {"message": "Session deleted successfully"}
+
+
+@frappe.whitelist()
+def edit_chat_message(message_id, new_content):
+	"""Edit a chat message.
+
+	Args:
+	        message_id: Name of the message to edit
+	        new_content: New content for the message
+
+	Returns:
+	        Updated message document
+	"""
+	# Get the message
+	message = frappe.get_doc("LMS Chat Message", message_id)
+
+	# Get the session to verify permissions
+	session = frappe.get_doc("LMS Chat Session", message.session)
+	if session.user != frappe.session.user and not frappe.has_permission("LMS Chat Message", "write", message_id):
+		frappe.throw("You don't have permission to edit this message")
+
+	# Only allow editing user messages, not assistant messages
+	if message.role != "user":
+		frappe.throw("Only user messages can be edited")
+
+	# Update the message content
+	message.content = new_content
+	message.save()
+	frappe.db.commit()
+
+	return message.as_dict()
+
+
+@frappe.whitelist()
+def delete_chat_message(message_id):
+	"""Delete a chat message.
+
+	Args:
+	        message_id: Name of the message to delete
+
+	Returns:
+	        Success message
+	"""
+	# Get the message
+	message = frappe.get_doc("LMS Chat Message", message_id)
+
+	# Get the session to verify permissions
+	session = frappe.get_doc("LMS Chat Session", message.session)
+	if session.user != frappe.session.user and not frappe.has_permission("LMS Chat Message", "delete", message_id):
+		frappe.throw("You don't have permission to delete this message")
+
+	# Delete the message
+	frappe.delete_doc("LMS Chat Message", message_id)
+	frappe.db.commit()
+
+	return {"message": "Message deleted successfully"}
