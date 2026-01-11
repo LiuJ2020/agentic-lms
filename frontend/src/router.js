@@ -67,6 +67,11 @@ const routes = [
 		component: () => import('@/pages/Statistics.vue'),
 	},
 	{
+		path: '/student-dashboard',
+		name: 'StudentDashboard',
+		component: () => import('@/pages/StudentDashboard.vue'),
+	},
+	{
 		path: '/user/:username',
 		name: 'Profile',
 		component: () => import('@/pages/Profile.vue'),

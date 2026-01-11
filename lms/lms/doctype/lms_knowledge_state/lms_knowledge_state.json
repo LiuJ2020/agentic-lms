@@ -1,0 +1,205 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "format:KS-{YYYY}-{#####}",
+ "creation": "2024-12-03 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "member",
+  "member_name",
+  "column_break_basic",
+  "course",
+  "chapter",
+  "chapter_title",
+  "section_break_understanding",
+  "understanding_level",
+  "confidence_score",
+  "column_break_understanding",
+  "assessment_count",
+  "improvement_trend",
+  "section_break_history",
+  "last_assessed",
+  "assessment_notes",
+  "conversation_samples",
+  "section_break_recommendations",
+  "recommended_actions",
+  "intervention_priority"
+ ],
+ "fields": [
+  {
+   "fieldname": "member",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Member",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "member.full_name",
+   "fieldname": "member_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Member Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_basic",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "course",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Course",
+   "options": "LMS Course",
+   "reqd": 1
+  },
+  {
+   "fieldname": "chapter",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Chapter",
+   "options": "Course Chapter",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "chapter.title",
+   "fieldname": "chapter_title",
+   "fieldtype": "Data",
+   "label": "Chapter Title",
+   "read_only": 1
+  },
+  {
+   "collapsible": 0,
+   "fieldname": "section_break_understanding",
+   "fieldtype": "Section Break",
+   "label": "Understanding Assessment"
+  },
+  {
+   "fieldname": "understanding_level",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Understanding Level",
+   "options": "Not Measured\nNeeds Intervention\nStruggling\nDeveloping\nProficient\nMastery",
+   "reqd": 1
+  },
+  {
+   "fieldname": "confidence_score",
+   "fieldtype": "Percent",
+   "label": "Confidence Score",
+   "description": "How confident is the assessment (0-100%)"
+  },
+  {
+   "fieldname": "column_break_understanding",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "assessment_count",
+   "fieldtype": "Int",
+   "label": "Assessment Count",
+   "description": "Number of assessments performed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "improvement_trend",
+   "fieldtype": "Select",
+   "label": "Improvement Trend",
+   "options": "Insufficient Data\nImproving\nStable\nDeclining",
+   "default": "Insufficient Data"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_break_history",
+   "fieldtype": "Section Break",
+   "label": "Assessment History"
+  },
+  {
+   "fieldname": "last_assessed",
+   "fieldtype": "Datetime",
+   "label": "Last Assessed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "assessment_notes",
+   "fieldtype": "Long Text",
+   "label": "Assessment Notes",
+   "description": "JSON array of historical assessments"
+  },
+  {
+   "fieldname": "conversation_samples",
+   "fieldtype": "Long Text",
+   "label": "Conversation Samples",
+   "description": "Recent conversation excerpts used for assessment"
+  },
+  {
+   "collapsible": 0,
+   "fieldname": "section_break_recommendations",
+   "fieldtype": "Section Break",
+   "label": "Recommendations"
+  },
+  {
+   "fieldname": "recommended_actions",
+   "fieldtype": "Small Text",
+   "label": "Recommended Actions",
+   "description": "What the student should focus on next"
+  },
+  {
+   "fieldname": "intervention_priority",
+   "fieldtype": "Int",
+   "label": "Intervention Priority",
+   "description": "Priority score (0-10) for instructor intervention",
+   "default": "0"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2024-12-03 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "LMS",
+ "name": "LMS Knowledge State",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Moderator",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "role": "LMS Student",
+   "share": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

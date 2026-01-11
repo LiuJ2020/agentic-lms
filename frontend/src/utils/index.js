@@ -439,6 +439,12 @@ export function getSidebarLinks() {
 			to: 'Statistics',
 			activeFor: ['Statistics'],
 		},
+		{
+			label: 'Student Dashboard',
+			icon: 'LayoutDashboard',
+			to: 'StudentDashboard',
+			activeFor: ['StudentDashboard'],
+		},
 	]
 }
 

@@ -282,9 +282,10 @@ class CourseContentAgent(BaseAgent):
 
 
 class StudentKnowledgeAgent(BaseAgent):
-	"""Future agent for student knowledge state.
+	"""Agent for providing student knowledge state context.
 
-	This is a placeholder showing how to extend the system.
+	This agent queries the LMS Knowledge State DocType to provide
+	information about student understanding across chapters.
 	"""
 
 	def __init__(self):
@@ -299,19 +300,102 @@ class StudentKnowledgeAgent(BaseAgent):
 		        session_data: Dictionary containing session information
 
 		Returns:
-		        Knowledge state dictionary
+		        Knowledge state dictionary with assessment data
 		"""
-		# TODO: Implement knowledge state tracking
-		# - Track completed lessons/quizzes
-		# - Track performance metrics
-		# - Identify knowledge gaps
-		return {
-			"type": "student_knowledge",
-			"completed_lessons": 0,
-			"quiz_performance": {},
-			"knowledge_areas": [],
-			"note": "Knowledge state tracking pending",
-		}
+		import logging
+
+		logger = logging.getLogger(__name__)
+
+		try:
+			# Get all knowledge states for this user
+			knowledge_states = frappe.get_all(
+				"LMS Knowledge State",
+				filters={"member": user},
+				fields=[
+					"name",
+					"course",
+					"chapter",
+					"chapter_title",
+					"understanding_level",
+					"confidence_score",
+					"last_assessed",
+					"recommended_actions",
+					"intervention_priority",
+					"improvement_trend",
+					"assessment_count",
+				],
+				order_by="intervention_priority desc, last_assessed desc",
+			)
+
+			logger.info(f"StudentKnowledgeAgent: Found {len(knowledge_states)} knowledge states for user {user}")
+
+			# Calculate aggregate statistics
+			needs_intervention_count = len([
+				k for k in knowledge_states
+				if k.understanding_level in ["Needs Intervention", "Struggling"]
+			])
+
+			proficient_count = len([
+				k for k in knowledge_states
+				if k.understanding_level in ["Proficient", "Mastery"]
+			])
+
+			developing_count = len([
+				k for k in knowledge_states
+				if k.understanding_level == "Developing"
+			])
+
+			# Get high-priority areas (priority >= 7)
+			priority_areas = [
+				{
+					"chapter": k.chapter_title,
+					"level": k.understanding_level,
+					"priority": k.intervention_priority,
+					"actions": k.recommended_actions,
+				}
+				for k in knowledge_states
+				if k.intervention_priority >= 7
+			]
+
+			# Get recently assessed chapters
+			recent_assessments = [
+				{
+					"chapter": k.chapter_title,
+					"level": k.understanding_level,
+					"confidence": k.confidence_score,
+					"trend": k.improvement_trend,
+				}
+				for k in knowledge_states[:5]  # Last 5 assessed
+			]
+
+			# Build comprehensive context
+			context = {
+				"type": "student_knowledge",
+				"total_chapters_assessed": len(knowledge_states),
+				"needs_intervention": needs_intervention_count,
+				"proficient_chapters": proficient_count,
+				"developing_chapters": developing_count,
+				"priority_areas": priority_areas,
+				"recent_assessments": recent_assessments,
+				"has_knowledge_data": len(knowledge_states) > 0,
+			}
+
+			logger.info(
+				f"StudentKnowledgeAgent: Context prepared - {proficient_count} proficient, "
+				f"{needs_intervention_count} needing intervention"
+			)
+
+			return context
+
+		except Exception as e:
+			logger.error(f"StudentKnowledgeAgent: Error getting knowledge context: {str(e)}")
+			# Return empty context on error but don't fail
+			return {
+				"type": "student_knowledge",
+				"total_chapters_assessed": 0,
+				"has_knowledge_data": False,
+				"error": str(e),
+			}
 
 	def process(self, message: str, context: dict) -> str:
 		"""Process knowledge-related queries.

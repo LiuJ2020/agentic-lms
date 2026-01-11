@@ -1827,11 +1827,13 @@ def send_chat_message(session_id, message, context_limit=10, use_langgraph=True)
 		logger.info(f"API: Using simple ChatAgent for user {frappe.session.user}")
 
 		from lms.lms.agents.chat_agent import ChatAgent, CourseContentAgent
+		from lms.lms.agents.content_creation_agent import ContentCreationAgent
 
 		# Build context
 		context = {
 			"session_id": session_id,
 			"conversation_history": recent_messages[:-1],  # Exclude current message
+			"user": frappe.session.user,
 		}
 
 		# Get AI response with course context
@@ -1841,7 +1843,11 @@ def send_chat_message(session_id, message, context_limit=10, use_langgraph=True)
 		course_agent = CourseContentAgent()
 		agent.register_agent(course_agent)
 
-		logger.info(f"API: Registered CourseContentAgent for user {frappe.session.user}")
+		# Register ContentCreationAgent for content generation
+		content_agent = ContentCreationAgent()
+		agent.register_agent(content_agent)
+
+		logger.info(f"API: Registered CourseContentAgent and ContentCreationAgent for user {frappe.session.user}")
 
 		try:
 			response_text = agent.process(message, context)
@@ -1862,6 +1868,23 @@ def send_chat_message(session_id, message, context_limit=10, use_langgraph=True)
 	assistant_msg.insert()
 
 	frappe.db.commit()
+
+	# Trigger knowledge assessment periodically
+	try:
+		message_count = frappe.db.count("LMS Chat Message", {"session": session_id})
+		# Assess every 10 messages
+		if message_count > 0 and message_count % 10 == 0:
+			logger.info(f"Triggering knowledge assessment for session {session_id} at {message_count} messages")
+			# Run assessment asynchronously (don't block chat response)
+			frappe.enqueue(
+				"lms.lms.api.assess_conversation_knowledge",
+				session_id=session_id,
+				queue="default",
+				timeout=300,
+			)
+	except Exception as e:
+		# Don't fail the chat if assessment fails
+		logger.warning(f"Failed to trigger knowledge assessment: {str(e)}")
 
 	return {
 		"user_message": user_msg.as_dict(),
@@ -1950,3 +1973,431 @@ def delete_chat_message(message_id):
 	frappe.db.commit()
 
 	return {"message": "Message deleted successfully"}
+
+
+# =====================================================================================
+# Knowledge Assessment API Endpoints
+# =====================================================================================
+
+
+@frappe.whitelist()
+def assess_conversation_knowledge(session_id, chapter=None):
+	"""
+	Manually trigger knowledge assessment for a conversation.
+
+	Args:
+	        session_id: LMS Chat Session ID
+	        chapter: Course Chapter name/ID (optional, will be inferred if not provided)
+
+	Returns:
+	        Assessment results with knowledge state
+	"""
+	from lms.lms.agents.knowledge_assessment_agent import KnowledgeAssessmentAgent
+
+	try:
+		# Get session and verify permissions
+		session = frappe.get_doc("LMS Chat Session", session_id)
+		if session.user != frappe.session.user and not frappe.has_role(["Moderator", "Instructor"]):
+			frappe.throw("You don't have permission to assess this conversation")
+
+		# Get conversation messages
+		messages = frappe.get_all(
+			"LMS Chat Message",
+			filters={"session": session_id},
+			fields=["role", "content", "timestamp"],
+			order_by="timestamp asc",
+		)
+
+		if not messages:
+			return {"success": False, "error": "No messages found in conversation"}
+
+		# If chapter not provided, try to infer
+		if not chapter:
+			# Try to get chapter from user's current lesson
+			enrollment = frappe.db.get_value(
+				"LMS Enrollment", {"member": session.user}, ["current_lesson"], as_dict=True
+			)
+
+			if enrollment and enrollment.get("current_lesson"):
+				lesson = frappe.get_doc("Course Lesson", enrollment["current_lesson"])
+				chapter = lesson.chapter if lesson.chapter else None
+
+		if not chapter:
+			return {
+				"success": False,
+				"error": "Could not determine chapter context. Please specify chapter.",
+			}
+
+		# Run assessment
+		assessor = KnowledgeAssessmentAgent()
+		result = assessor.assess_and_update(session.user, messages, chapter)
+
+		return result
+
+	except Exception as e:
+		frappe.log_error(f"Error in assess_conversation_knowledge: {str(e)}", "Knowledge Assessment")
+		return {"success": False, "error": str(e)}
+
+
+@frappe.whitelist()
+def get_knowledge_state_summary(user=None, course=None, chapter=None):
+	"""
+	Get knowledge state summary with filters.
+
+	Args:
+	        user: Filter by specific user (instructor only, optional)
+	        course: Filter by course (optional)
+	        chapter: Filter by chapter (optional)
+
+	Returns:
+	        Aggregated knowledge state data
+	"""
+	# Build filters
+	filters = {}
+
+	if user:
+		# Verify permission to view other users
+		if user != frappe.session.user and not frappe.has_role(["Moderator", "Instructor"]):
+			frappe.throw("You don't have permission to view other users' knowledge states")
+		filters["member"] = user
+	else:
+		# Default to current user if not specified
+		filters["member"] = frappe.session.user
+
+	if course:
+		filters["course"] = course
+	if chapter:
+		filters["chapter"] = chapter
+
+	# Fetch data
+	states = frappe.get_all(
+		"LMS Knowledge State",
+		filters=filters,
+		fields=[
+			"name",
+			"member",
+			"member_name",
+			"course",
+			"chapter",
+			"chapter_title",
+			"understanding_level",
+			"confidence_score",
+			"assessment_count",
+			"last_assessed",
+			"improvement_trend",
+			"recommended_actions",
+			"intervention_priority",
+		],
+		order_by="intervention_priority desc, last_assessed desc",
+	)
+
+	if not states:
+		return {
+			"total_chapters": 0,
+			"needs_intervention": 0,
+			"proficient": 0,
+			"average_confidence": 0,
+			"states": [],
+		}
+
+	# Calculate aggregates
+	needs_intervention = sum(
+		1 for s in states if s.understanding_level in ["Needs Intervention", "Struggling"]
+	)
+	proficient = sum(1 for s in states if s.understanding_level in ["Proficient", "Mastery"])
+
+	average_confidence = sum(s.confidence_score or 0 for s in states) / len(states) if states else 0
+
+	summary = {
+		"total_chapters": len(states),
+		"needs_intervention": needs_intervention,
+		"proficient": proficient,
+		"average_confidence": round(average_confidence, 1),
+		"states": states,
+	}
+
+	return summary
+
+
+@frappe.whitelist()
+def get_students_needing_intervention(course=None, priority_threshold=7):
+	"""
+	Get list of students needing intervention (instructor only).
+
+	Args:
+	        course: Filter by specific course (optional)
+	        priority_threshold: Minimum intervention priority (default: 7)
+
+	Returns:
+	        List of students with high intervention priority
+	"""
+	# Verify instructor role
+	if not frappe.has_role(["Moderator", "Instructor"]):
+		frappe.throw("You don't have permission to access this information")
+
+	# Build filters
+	filters = {"intervention_priority": [">=", int(priority_threshold)]}
+	if course:
+		filters["course"] = course
+
+	# Get high-priority states
+	states = frappe.get_all(
+		"LMS Knowledge State",
+		filters=filters,
+		fields=[
+			"member",
+			"member_name",
+			"course",
+			"chapter",
+			"chapter_title",
+			"understanding_level",
+			"intervention_priority",
+			"last_assessed",
+			"recommended_actions",
+			"confidence_score",
+		],
+		order_by="intervention_priority desc, last_assessed desc",
+	)
+
+	if not states:
+		return {"students": [], "total": 0}
+
+	# Group by student
+	students_map = {}
+	for state in states:
+		if state.member not in students_map:
+			students_map[state.member] = {
+				"user": state.member,
+				"name": state.member_name,
+				"high_priority_chapters": [],
+				"max_priority": 0,
+			}
+
+		students_map[state.member]["high_priority_chapters"].append(
+			{
+				"course": state.course,
+				"chapter": state.chapter_title,
+				"level": state.understanding_level,
+				"priority": state.intervention_priority,
+				"actions": state.recommended_actions,
+				"confidence": state.confidence_score,
+				"last_assessed": state.last_assessed,
+			}
+		)
+
+		students_map[state.member]["max_priority"] = max(
+			students_map[state.member]["max_priority"], state.intervention_priority
+		)
+
+	# Convert to list and sort
+	students = list(students_map.values())
+	students.sort(key=lambda x: x["max_priority"], reverse=True)
+
+	return {"students": students, "total": len(students)}
+
+
+@frappe.whitelist()
+def get_student_dashboard_data(user=None):
+	"""
+	Get comprehensive dashboard data for a student including knowledge state,
+	course progress, quiz/assignment performance, and recent activity.
+
+	Args:
+	        user: User email (defaults to current user, instructors can view others)
+
+	Returns:
+	        Dictionary with comprehensive dashboard data
+	"""
+	# Determine which user's data to fetch
+	target_user = user or frappe.session.user
+
+	# Permission check: only allow viewing own data unless instructor/moderator
+	if target_user != frappe.session.user and not frappe.has_role(["Moderator", "Instructor"]):
+		frappe.throw("You don't have permission to view other users' dashboard")
+
+	# 1. Get knowledge state summary
+	try:
+		knowledge_summary = get_knowledge_state_summary(user=target_user)
+	except Exception as e:
+		# Log the error for debugging
+		frappe.log_error(
+			f"Error fetching knowledge state summary for user {target_user}: {str(e)}",
+			"Student Dashboard - Knowledge State Error"
+		)
+		# Check if it's a missing table error
+		if "doesn't exist" in str(e).lower() or "no such table" in str(e).lower():
+			# Table doesn't exist - return empty summary
+			knowledge_summary = {
+				"total_chapters": 0,
+				"needs_intervention": 0,
+				"proficient": 0,
+				"average_confidence": 0,
+				"states": [],
+				"has_knowledge_data": False,
+			}
+		else:
+			# Re-raise other errors so they're visible
+			raise
+
+	# 2. Get course enrollments and progress
+	enrollments = frappe.get_all(
+		"LMS Enrollment",
+		filters={"member": target_user},
+		fields=[
+			"name",
+			"course",
+			"progress",
+			"current_lesson",
+			"member_type",
+			"creation",
+		],
+		order_by="modified desc",
+	)
+
+	# Enrich enrollment data with course details
+	course_progress = []
+	for enrollment in enrollments:
+		try:
+			course = frappe.get_doc("LMS Course", enrollment.course)
+			course_data = {
+				"course_name": enrollment.course,
+				"course_title": course.title,
+				"progress": enrollment.progress or 0,
+				"current_lesson": enrollment.current_lesson,
+				"enrolled_on": enrollment.creation,
+				"role": enrollment.member_type,
+			}
+
+			# Get current lesson title if available
+			if enrollment.current_lesson:
+				try:
+					lesson = frappe.get_doc("Course Lesson", enrollment.current_lesson)
+					course_data["current_lesson_title"] = lesson.title
+				except Exception:
+					pass
+
+			# Get total lessons count
+			lesson_count = frappe.db.count(
+				"Course Lesson",
+				{"course": enrollment.course}
+			)
+			course_data["total_lessons"] = lesson_count
+
+			course_progress.append(course_data)
+		except Exception as e:
+			# Skip if course not found or error
+			continue
+
+	# 3. Get quiz performance
+	quiz_submissions = frappe.get_all(
+		"LMS Quiz Submission",
+		filters={"member": target_user},
+		fields=[
+			"name",
+			"quiz",
+			"score",
+			"percentage",
+			"creation",
+			"status",
+		],
+		order_by="creation desc",
+		limit=10,
+	)
+
+	# Calculate quiz statistics
+	quiz_stats = {
+		"total_quizzes": len(quiz_submissions),
+		"average_score": 0,
+		"passed_count": 0,
+		"recent_submissions": [],
+	}
+
+	if quiz_submissions:
+		total_percentage = sum(s.percentage or 0 for s in quiz_submissions)
+		quiz_stats["average_score"] = round(total_percentage / len(quiz_submissions), 1)
+		quiz_stats["passed_count"] = sum(1 for s in quiz_submissions if (s.percentage or 0) >= 50)
+
+		# Get recent quiz details
+		for submission in quiz_submissions[:5]:
+			try:
+				quiz = frappe.get_doc("LMS Quiz", submission.quiz)
+				quiz_stats["recent_submissions"].append({
+					"quiz_name": submission.quiz,
+					"quiz_title": quiz.title,
+					"score": submission.percentage or 0,
+					"date": submission.creation,
+					"status": submission.status,
+				})
+			except Exception:
+				pass
+
+	# 4. Get assignment performance
+	assignment_submissions = frappe.get_all(
+		"LMS Assignment Submission",
+		filters={"member": target_user},
+		fields=[
+			"name",
+			"assignment",
+			"status",
+			"creation",
+			"grade",
+		],
+		order_by="creation desc",
+		limit=10,
+	)
+
+	assignment_stats = {
+		"total_assignments": len(assignment_submissions),
+		"graded_count": sum(1 for a in assignment_submissions if a.status == "Graded"),
+		"pending_count": sum(1 for a in assignment_submissions if a.status in ["Submitted", "Not Graded"]),
+		"recent_submissions": [],
+	}
+
+	# Get recent assignment details
+	for submission in assignment_submissions[:5]:
+		try:
+			assignment = frappe.get_doc("LMS Assignment", submission.assignment)
+			assignment_stats["recent_submissions"].append({
+				"assignment_name": submission.assignment,
+				"assignment_title": assignment.title,
+				"status": submission.status,
+				"grade": submission.grade,
+				"date": submission.creation,
+			})
+		except Exception:
+			pass
+
+	# 5. Get certificates
+	certificates = frappe.get_all(
+		"LMS Certificate",
+		filters={"member": target_user, "published": 1},
+		fields=["name", "course", "issue_date", "certificate_name"],
+		order_by="issue_date desc",
+	)
+
+	# 6. Calculate overall statistics
+	total_courses = len(enrollments)
+	completed_courses = sum(1 for e in enrollments if (e.progress or 0) >= 100)
+	in_progress_courses = sum(1 for e in enrollments if 0 < (e.progress or 0) < 100)
+
+	overall_stats = {
+		"total_courses_enrolled": total_courses,
+		"completed_courses": completed_courses,
+		"in_progress_courses": in_progress_courses,
+		"certificates_earned": len(certificates),
+		"total_quizzes_taken": quiz_stats["total_quizzes"],
+		"total_assignments_submitted": assignment_stats["total_assignments"],
+	}
+
+	# Compile complete dashboard data
+	dashboard_data = {
+		"user": target_user,
+		"overall_stats": overall_stats,
+		"knowledge_state": knowledge_summary,
+		"course_progress": course_progress,
+		"quiz_performance": quiz_stats,
+		"assignment_performance": assignment_stats,
+		"certificates": certificates,
+	}
+
+	return dashboard_data

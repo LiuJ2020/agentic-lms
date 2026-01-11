@@ -15,7 +15,7 @@ from langgraph.graph.message import add_messages
 
 from lms.lms.agents.llm_client import load_env_file
 
-logger = logging.getLogger(__name__)
+logger = frappe.logger()
 
 
 # Define the state structure for the conversation
@@ -170,21 +170,32 @@ class LangGraphChatAgent:
 		"""
 		logger.info(f"LangGraph: Gathering knowledge context for user {state['user']}")
 
-		# Placeholder implementation - to be expanded later
-		# This could include:
-		# - Quiz performance
-		# - Assignment scores
-		# - Lesson completion status
-		# - Identified knowledge gaps
-		# - Learning preferences
+		try:
+			# Import StudentKnowledgeAgent
+			from lms.lms.agents.chat_agent import StudentKnowledgeAgent
 
-		knowledge_context = {
-			"type": "student_knowledge",
-			"status": "placeholder",
-			"message": "Knowledge state tracking to be implemented",
-		}
+			# Create agent and get context
+			knowledge_agent = StudentKnowledgeAgent()
+			session_data = {"session_id": state.get("session_id", "")}
+			knowledge_context = knowledge_agent.get_context(state["user"], session_data)
 
-		state["knowledge_context"] = knowledge_context
+			logger.info(
+				f"LangGraph: Knowledge context gathered - "
+				f"{knowledge_context.get('total_chapters_assessed', 0)} chapters assessed"
+			)
+
+			state["knowledge_context"] = knowledge_context
+
+		except Exception as e:
+			logger.error(f"LangGraph: Error gathering knowledge context: {e}")
+			# Provide empty context on error
+			state["knowledge_context"] = {
+				"type": "student_knowledge",
+				"total_chapters_assessed": 0,
+				"has_knowledge_data": False,
+				"error": str(e),
+			}
+
 		return state
 
 	def _generate_response(self, state: ConversationState) -> ConversationState:
@@ -256,18 +267,40 @@ the user's courses or progress, use it to provide personalized assistance.
 					if course.get("current_lesson_body"):
 						prompt += f"- Lesson Preview: {course['current_lesson_body']}\n"
 
-		# Add knowledge context (placeholder for now)
-		if knowledge_context.get("status") != "placeholder":
-			prompt += "\n## Student Knowledge State:\n"
-			prompt += str(knowledge_context)
+		# Add knowledge context
+		if knowledge_context.get("has_knowledge_data"):
+			prompt += "\n## Student Knowledge Assessment:\n"
+			prompt += f"- Total Chapters Assessed: {knowledge_context.get('total_chapters_assessed', 0)}\n"
+			prompt += f"- Proficient Chapters: {knowledge_context.get('proficient_chapters', 0)}\n"
+			prompt += f"- Developing Chapters: {knowledge_context.get('developing_chapters', 0)}\n"
+			prompt += f"- Needs Intervention: {knowledge_context.get('needs_intervention', 0)}\n"
+
+			# Add priority areas if any
+			if knowledge_context.get("priority_areas"):
+				prompt += "\n### High Priority Areas (Need Attention):\n"
+				for area in knowledge_context["priority_areas"][:3]:  # Top 3
+					prompt += f"- **{area['chapter']}**: {area['level']} (Priority: {area['priority']}/10)\n"
+					if area.get("actions"):
+						prompt += f"  Recommendation: {area['actions']}\n"
+
+			# Add recent assessments
+			if knowledge_context.get("recent_assessments"):
+				prompt += "\n### Recent Knowledge Assessments:\n"
+				for assessment in knowledge_context["recent_assessments"][:3]:  # Top 3
+					trend = assessment.get("trend", "N/A")
+					prompt += f"- {assessment['chapter']}: {assessment['level']} "
+					prompt += f"(Confidence: {assessment.get('confidence', 0)}%, Trend: {trend})\n"
 
 		prompt += """
 
 When answering questions:
 1. Reference specific courses, lessons, or chapters when relevant
-2. Provide actionable guidance based on the user's current progress
-3. Encourage continued learning and engagement
-4. If you don't have enough information, ask clarifying questions
+2. Use knowledge assessment data to provide targeted guidance
+3. If student is struggling in an area, offer encouragement and specific help
+4. Celebrate proficiency and suggest next challenges
+5. Provide actionable guidance based on the user's current progress
+6. Encourage continued learning and engagement
+7. If you don't have enough information, ask clarifying questions
 """
 
 		return prompt
